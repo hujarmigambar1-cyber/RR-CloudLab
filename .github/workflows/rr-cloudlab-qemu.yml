@@ -182,7 +182,7 @@ jobs:
                 cat "${log_file}" || true
                 return 1
               }
-              url="$(grep -Eo 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' "${log_file}" | head -n 1 || true)"
+              url="$(grep -Eo 'https://[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)*\.trycloudflare\.com' "\${log_file}" | head -n 1 || true)"
               if [ -n "${url}" ]; then
                 echo "${label} URL: ${url}"
                 echo "**${label}:** ${url}" >> "${GITHUB_STEP_SUMMARY}"
