@@ -73,7 +73,7 @@ jobs:
             -device ich9-ahci,id=sata \
             -drive if=none,id=dsmdisk,file=rr-dsm.qcow2,format=qcow2 \
             -device ide-hd,drive=dsmdisk,bus=sata.0 \
-            -netdev user,id=net0,hostfwd=tcp:127.0.0.1:17681-:7681 \
+            -netdev user,id=net0,hostfwd=tcp:127.0.0.1:17681-:7681,hostfwd=tcp:127.0.0.1:15000-:5000,hostfwd=tcp:127.0.0.1:15001-:5001 \
             -device e1000,netdev=net0 \
             -boot menu=on \
             -display vnc=127.0.0.1:1 \
@@ -84,102 +84,66 @@ jobs:
           QEMU_PID=$!
           echo "${QEMU_PID}" > qemu.pid
 
-          CLOUDFLARED_PID=""
+          CLOUDFLARED_PIDS=()
           cleanup() {
-            if [ -n "${CLOUDFLARED_PID}" ]; then
-              kill "${CLOUDFLARED_PID}" 2>/dev/null || true
-              wait "${CLOUDFLARED_PID}" 2>/dev/null || true
-            fi
+            for pid in "${CLOUDFLARED_PIDS[@]}"; do
+              kill "${pid}" 2>/dev/null || true
+              wait "${pid}" 2>/dev/null || true
+            done
             kill "${QEMU_PID}" 2>/dev/null || true
             wait "${QEMU_PID}" 2>/dev/null || true
           }
           trap cleanup EXIT
 
-          # Allow virtual firmware, RR and its web terminal to start.
-          sleep 120
-          kill -0 "${QEMU_PID}"
+          start_quick_tunnel() {
+            local label="$1"
+            local origin="$2"
+            local log_file="$3"
+            shift 3
+            echo "Starting Cloudflare Quick Tunnel for ${label}: ${origin}"
+            cloudflared tunnel --no-autoupdate "$@" --url "${origin}" >"${log_file}" 2>&1 &
+            local pid=$!
+            CLOUDFLARED_PIDS+=("${pid}")
+            local url=""
+            for attempt in $(seq 1 60); do
+              kill -0 "${pid}" 2>/dev/null || {
+                echo "Quick Tunnel for ${label} exited; diagnostic log follows."
+                cat "${log_file}" || true
+                return 1
+              }
+              url="$(grep -Eo 'https://[a-zA-Z0-9-]+\\.trycloudflare\\.com' "${log_file}" | head -n 1 || true)"
+              if [ -n "${url}" ]; then
+                echo "${label} URL: ${url}"
+                echo "**${label}:** ${url}" >> "${GITHUB_STEP_SUMMARY}"
+                return 0
+              fi
+              sleep 2
+            done
+            echo "No Quick Tunnel URL was provided for ${label} within 120 seconds."
+            cat "${log_file}" || true
+            return 1
+          }
 
-          python3 - <<'PY'
-          import json
-          import socket
-          import time
+          echo "Starting temporary Cloudflare Quick Tunnels."
+          echo "RR management is exposed through port 7681."
+          start_quick_tunnel "RR management (port 7681)" "http://127.0.0.1:17681" "cloudflared-rr.log"
 
-          path = "/tmp/rr-qmp.sock"
-          deadline = time.time() + 15
-          sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-          while True:
-              try:
-                  sock.connect(path)
-                  break
-              except OSError:
-                  if time.time() >= deadline:
-                      raise
-                  time.sleep(1)
+          echo "DSM management tunnels are also prepared for ports 5000 and 5001."
+          echo "They will become usable only after DSM starts inside the VM."
+          start_quick_tunnel "DSM HTTP (port 5000)" "http://127.0.0.1:15000" "cloudflared-dsm-http.log"
+          start_quick_tunnel "DSM HTTPS (port 5001)" "https://127.0.0.1:15001" "cloudflared-dsm-https.log" --no-tls-verify
 
-          sock.settimeout(5)
-          stream = sock.makefile("rwb", buffering=0)
-          greeting = json.loads(stream.readline())
-          stream.write(b'{"execute":"qmp_capabilities"}\r\n')
-          stream.readline()
-          stream.write(b'{"execute":"screendump","arguments":{"filename":"rr-screen.ppm"}}\r\n')
-          screenshot_reply = json.loads(stream.readline())
-          stream.write(b'{"execute":"query-status"}\r\n')
-          status_reply = json.loads(stream.readline())
-          print("QMP greeting:", greeting)
-          print("Screenshot:", screenshot_reply)
-          print("QEMU status:", status_reply)
-          if "error" in screenshot_reply or "error" in status_reply:
-              raise SystemExit("QMP reported an error")
-          sock.close()
-          PY
-
-          test -s rr-screen.ppm
-          echo "RR boot screenshot captured."
-          cat qemu.log
-          if [ -s serial.log ]; then
-            echo "--- Serial console ---"
-            cat serial.log
-          fi
-
-          echo "Starting Cloudflare Quick Tunnel (no domain or token required)."
-          cloudflared tunnel --no-autoupdate --url http://127.0.0.1:17681 >cloudflared.log 2>&1 &
-          CLOUDFLARED_PID=$!
-
-          QUICK_URL=""
-          for attempt in $(seq 1 60); do
-            kill -0 "${CLOUDFLARED_PID}" 2>/dev/null || {
-              echo "Cloudflare Quick Tunnel process exited; diagnostic log follows."
-              cat cloudflared.log
-              exit 1
-            }
-            QUICK_URL="$(grep -Eo 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' cloudflared.log | head -n 1 || true)"
-            if [ -n "${QUICK_URL}" ]; then
-              break
-            fi
-            sleep 2
-          done
-
-          if [ -z "${QUICK_URL}" ]; then
-            echo "Cloudflare did not provide a Quick Tunnel URL within 120 seconds."
-            cat cloudflared.log
-            exit 1
-          fi
-
-          echo "Cloudflare Quick Tunnel is ready:"
-          echo "${QUICK_URL}"
-          {
-            echo "## RR-CloudLab remote session"
-            echo
-            echo "**Temporary URL:** ${QUICK_URL}"
-            echo
-            echo "Keep this workflow running while using RR. The session ends when this job stops."
-          } >> "${GITHUB_STEP_SUMMARY}"
-
+          echo
+          echo "All Quick Tunnel URLs are listed in the GitHub Actions Run Summary."
           echo "Remote session window: 30 minutes."
           sleep 1800
 
-          echo "--- Cloudflare Quick Tunnel log ---"
-          if [ -s cloudflared.log ]; then cat cloudflared.log; fi
+          echo "--- RR Quick Tunnel log ---"
+          if [ -s cloudflared-rr.log ]; then cat cloudflared-rr.log; fi
+          echo "--- DSM HTTP Quick Tunnel log ---"
+          if [ -s cloudflared-dsm-http.log ]; then cat cloudflared-dsm-http.log; fi
+          echo "--- DSM HTTPS Quick Tunnel log ---"
+          if [ -s cloudflared-dsm-https.log ]; then cat cloudflared-dsm-https.log; fi
 
       - name: Upload boot and tunnel evidence
         if: always()
@@ -190,7 +154,8 @@ jobs:
             rr-screen.ppm
             qemu.log
             serial.log
-            cloudflared.log
+            cloudflared*.log
+            rr-web-index.html
             qemu.pid
           if-no-files-found: warn
           retention-days: 7
