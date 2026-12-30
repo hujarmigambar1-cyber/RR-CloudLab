@@ -1,0 +1,131 @@
+name: RR CloudLab - QEMU Boot Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rr-cloudlab-qemu
+  cancel-in-progress: true
+
+jobs:
+  qemu-boot-test:
+    name: Boot RR image with QEMU (TCG)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Install QEMU and utilities
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 qemu-utils unzip curl python3
+
+      - name: Download and verify official RR image
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="26.9.0"
+          ARCHIVE="rr-${TAG}.img.zip"
+          BASE="https://github.com/RROrg/rr/releases/download/${TAG}"
+
+          curl --fail --location --retry 3 --output "${ARCHIVE}" "${BASE}/${ARCHIVE}"
+          curl --fail --location --retry 3 --output sha256sum "${BASE}/sha256sum"
+
+          grep -F "${ARCHIVE}" sha256sum | sha256sum --check -
+          mkdir -p rr
+          unzip -q "${ARCHIVE}" -d rr rr.img
+          test -s rr/rr.img
+
+          echo "Image file:"
+          qemu-img info rr/rr.img
+          echo "RR image download and checksum verification passed."
+
+      - name: Boot RR in isolated QEMU TCG
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -f /tmp/rr-qmp.sock serial.log qemu.log rr-screen.ppm
+
+          qemu-system-x86_64 \
+            -machine accel=tcg \
+            -cpu max \
+            -m 2048 \
+            -smp 2 \
+            -device qemu-xhci,id=usb0 \
+            -drive if=none,id=udisk1,file=rr/rr.img,format=raw \
+            -device usb-storage,bus=usb0.0,drive=udisk1,bootindex=1,removable=on \
+            -boot menu=on \
+            -display vnc=127.0.0.1:1 \
+            -qmp unix:/tmp/rr-qmp.sock,server=on,wait=off \
+            -serial file:serial.log \
+            -snapshot -no-reboot -no-shutdown \
+            >qemu.log 2>&1 &
+          QEMU_PID=$!
+          echo "${QEMU_PID}" > qemu.pid
+
+          cleanup() {
+            kill "${QEMU_PID}" 2>/dev/null || true
+            wait "${QEMU_PID}" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          # Allow the virtual firmware and RR bootloader time to start.
+          sleep 120
+          kill -0 "${QEMU_PID}"
+
+          python3 - <<'PY'
+          import json
+          import socket
+          import time
+
+          path = "/tmp/rr-qmp.sock"
+          deadline = time.time() + 15
+          sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+          while True:
+              try:
+                  sock.connect(path)
+                  break
+              except OSError:
+                  if time.time() >= deadline:
+                      raise
+                  time.sleep(1)
+
+          sock.settimeout(5)
+          stream = sock.makefile("rwb", buffering=0)
+          greeting = json.loads(stream.readline())
+          stream.write(b'{"execute":"qmp_capabilities"}\\r\\n')
+          stream.readline()
+          stream.write(b'{"execute":"screendump","arguments":{"filename":"rr-screen.ppm"}}\\r\\n')
+          screenshot_reply = json.loads(stream.readline())
+          stream.write(b'{"execute":"query-status"}\\r\\n')
+          status_reply = json.loads(stream.readline())
+          print("QMP greeting:", greeting)
+          print("Screenshot:", screenshot_reply)
+          print("QEMU status:", status_reply)
+          if "error" in screenshot_reply or "error" in status_reply:
+              raise SystemExit("QMP reported an error")
+          sock.close()
+          PY
+
+          test -s rr-screen.ppm
+          echo "QEMU remained running for 120 seconds; screenshot captured."
+          cat qemu.log
+          if [ -s serial.log ]; then
+            echo "--- Serial console ---"
+            cat serial.log
+          fi
+
+      - name: Upload boot evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: rr-cloudlab-qemu-boot-evidence
+          path: |
+            rr-screen.ppm
+            qemu.log
+            serial.log
+            rr.pid
+          if-no-files-found: warn
+          retention-days: 7
