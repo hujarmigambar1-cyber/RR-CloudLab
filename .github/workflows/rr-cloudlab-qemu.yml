@@ -119,11 +119,11 @@ jobs:
           sock.settimeout(5)
           stream = sock.makefile("rwb", buffering=0)
           greeting = json.loads(stream.readline())
-          stream.write(b'{"execute":"qmp_capabilities"}\\r\\n')
+          stream.write(b'{"execute":"qmp_capabilities"}\r\n')
           stream.readline()
-          stream.write(b'{"execute":"screendump","arguments":{"filename":"rr-screen.ppm"}}\\r\\n')
+          stream.write(b'{"execute":"screendump","arguments":{"filename":"rr-screen.ppm"}}\r\n')
           screenshot_reply = json.loads(stream.readline())
-          stream.write(b'{"execute":"query-status"}\\r\\n')
+          stream.write(b'{"execute":"query-status"}\r\n')
           status_reply = json.loads(stream.readline())
           print("QMP greeting:", greeting)
           print("Screenshot:", screenshot_reply)
@@ -152,7 +152,7 @@ jobs:
               cat cloudflared.log
               exit 1
             }
-            QUICK_URL="$(grep -Eo 'https://[a-zA-Z0-9-]+\\.trycloudflare\\.com' cloudflared.log | head -n 1 || true)"
+            QUICK_URL="$(grep -Eo 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' cloudflared.log | head -n 1 || true)"
             if [ -n "${QUICK_URL}" ]; then
               break
             fi
