@@ -140,11 +140,11 @@ jobs:
           sock.settimeout(5)
           stream = sock.makefile("rwb", buffering=0)
           greeting = json.loads(stream.readline())
-          stream.write(b'{"execute":"qmp_capabilities"}\\r\\n')
+          stream.write(b'{"execute":"qmp_capabilities"}\r\n')
           stream.readline()
-          stream.write(b'{"execute":"screendump","arguments":{"filename":"rr-screen.ppm"}}\\r\\n')
+          stream.write(b'{"execute":"screendump","arguments":{"filename":"rr-screen.ppm"}}\r\n')
           screenshot_reply = json.loads(stream.readline())
-          stream.write(b'{"execute":"query-status"}\\r\\n')
+          stream.write(b'{"execute":"query-status"}\r\n')
           status_reply = json.loads(stream.readline())
           print("QMP greeting:", greeting)
           print("Screenshot:", screenshot_reply)
@@ -163,8 +163,8 @@ jobs:
           fi
 
           echo "Probing DSM HTTP/HTTPS forwarded ports (they may remain unavailable until DSM boots)..."
-          curl --silent --show-error --max-time 5 -o /dev/null -w "DSM HTTP status: %{http_code}\\n" http://127.0.0.1:15000/ || true
-          curl --silent --show-error --insecure --max-time 5 -o /dev/null -w "DSM HTTPS status: %{http_code}\\n" https://127.0.0.1:15001/ || true
+          curl --silent --show-error --max-time 5 -o /dev/null -w "DSM HTTP status: %{http_code}\n" http://127.0.0.1:15000/ || true
+          curl --silent --show-error --insecure --max-time 5 -o /dev/null -w "DSM HTTPS status: %{http_code}\n" https://127.0.0.1:15001/ || true
 
           start_quick_tunnel() {
             local label="$1"
@@ -182,7 +182,7 @@ jobs:
                 cat "${log_file}" || true
                 return 1
               }
-              url="$(grep -Eo 'https://[a-zA-Z0-9-]+\\.trycloudflare\\.com' "${log_file}" | head -n 1 || true)"
+              url="$(grep -Eo 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' "${log_file}" | head -n 1 || true)"
               if [ -n "${url}" ]; then
                 echo "${label} URL: ${url}"
                 echo "**${label}:** ${url}" >> "${GITHUB_STEP_SUMMARY}"
