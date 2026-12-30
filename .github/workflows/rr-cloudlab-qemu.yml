@@ -12,12 +12,9 @@ concurrency:
 
 jobs:
   qemu-boot-test:
-    name: Boot RR image with QEMU (TCG) and Cloudflare Tunnel
+    name: Boot RR image with QEMU (TCG) and Cloudflare Quick Tunnel
     runs-on: ubuntu-latest
     timeout-minutes: 45
-
-    env:
-      CLOUDFLARE_TUNNEL_TOKEN: ${{ secrets.CLOUDFLARE_TUNNEL_TOKEN }}
 
     steps:
       - name: Install QEMU and utilities
@@ -55,7 +52,7 @@ jobs:
           qemu-img info rr/rr.img
           echo "RR image download and checksum verification passed."
 
-      - name: Boot RR and open temporary Cloudflare remote session
+      - name: Boot RR and open temporary Cloudflare Quick Tunnel
         shell: bash
         run: |
           set -euo pipefail
@@ -122,11 +119,11 @@ jobs:
           sock.settimeout(5)
           stream = sock.makefile("rwb", buffering=0)
           greeting = json.loads(stream.readline())
-          stream.write(b'{"execute":"qmp_capabilities"}\r\n')
+          stream.write(b'{"execute":"qmp_capabilities"}\\r\\n')
           stream.readline()
-          stream.write(b'{"execute":"screendump","arguments":{"filename":"rr-screen.ppm"}}\r\n')
+          stream.write(b'{"execute":"screendump","arguments":{"filename":"rr-screen.ppm"}}\\r\\n')
           screenshot_reply = json.loads(stream.readline())
-          stream.write(b'{"execute":"query-status"}\r\n')
+          stream.write(b'{"execute":"query-status"}\\r\\n')
           status_reply = json.loads(stream.readline())
           print("QMP greeting:", greeting)
           print("Screenshot:", screenshot_reply)
@@ -144,26 +141,44 @@ jobs:
             cat serial.log
           fi
 
-          if [ -n "${CLOUDFLARE_TUNNEL_TOKEN:-}" ]; then
-            echo "Starting Cloudflare Tunnel. No other remote access method is enabled."
-            cloudflared tunnel --no-autoupdate run --token "${CLOUDFLARE_TUNNEL_TOKEN}" >cloudflared.log 2>&1 &
-            CLOUDFLARED_PID=$!
-            sleep 10
-            kill -0 "${CLOUDFLARED_PID}" || {
-              echo "Cloudflare Tunnel process exited; diagnostic log follows."
+          echo "Starting Cloudflare Quick Tunnel (no domain or token required)."
+          cloudflared tunnel --no-autoupdate --url http://127.0.0.1:17681 >cloudflared.log 2>&1 &
+          CLOUDFLARED_PID=$!
+
+          QUICK_URL=""
+          for attempt in $(seq 1 60); do
+            kill -0 "${CLOUDFLARED_PID}" 2>/dev/null || {
+              echo "Cloudflare Quick Tunnel process exited; diagnostic log follows."
               cat cloudflared.log
               exit 1
             }
-            echo "Cloudflare Tunnel process is running."
-            echo "Keep the GitHub Actions job open while using the configured Cloudflare hostname."
-            # Temporary interactive window; runner and tunnel end with this job.
-            sleep 1800
-          else
-            echo "::warning::CLOUDFLARE_TUNNEL_TOKEN secret is not configured; remote session was not started."
-            echo "RR boot test completed locally inside the runner."
+            QUICK_URL="$(grep -Eo 'https://[a-zA-Z0-9-]+\\.trycloudflare\\.com' cloudflared.log | head -n 1 || true)"
+            if [ -n "${QUICK_URL}" ]; then
+              break
+            fi
+            sleep 2
+          done
+
+          if [ -z "${QUICK_URL}" ]; then
+            echo "Cloudflare did not provide a Quick Tunnel URL within 120 seconds."
+            cat cloudflared.log
+            exit 1
           fi
 
-          echo "--- Cloudflare Tunnel log ---"
+          echo "Cloudflare Quick Tunnel is ready:"
+          echo "${QUICK_URL}"
+          {
+            echo "## RR-CloudLab remote session"
+            echo
+            echo "**Temporary URL:** ${QUICK_URL}"
+            echo
+            echo "Keep this workflow running while using RR. The session ends when this job stops."
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+          echo "Remote session window: 30 minutes."
+          sleep 1800
+
+          echo "--- Cloudflare Quick Tunnel log ---"
           if [ -s cloudflared.log ]; then cat cloudflared.log; fi
 
       - name: Upload boot and tunnel evidence
